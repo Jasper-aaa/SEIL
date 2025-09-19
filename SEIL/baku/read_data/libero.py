@@ -105,6 +105,7 @@ class BCDataset(IterableDataset):
             actions = data["actions"]
             task_emb = data["task_emb"]
             if num_demos_per_task > 0 :
+                # make sure using same demonstrations
                 index = [i for i in range(min(num_demos_per_task, len(observations)))]
             else:
                 index = []
