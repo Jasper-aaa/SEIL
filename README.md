@@ -21,11 +21,30 @@ Please follow the Train fewshot model -> Train selector -> Record -> Select -> T
 To train the k-shot model in libero_long:
 
 ```
-python train.py num_demos_per_task=k agent=baku suite=libero dataloader=libero suite/task=libero_10 suite.hidden_dim=256 
+cd baku
+python train.py num_demos_per_task=k use_ema=True agent=baku suite=libero dataloader=libero suite/task=libero_10 suite.hidden_dim=256 
 ```
 
-and record after traning
+And train the k-shot selector, modify the config in select/config.yaml set the data_path to your data path.
+You can set the expert_shot to k for training the k-shot selector.
+```
+cd select
+python train.py 
+```
+
+And record using environment-level augmentation after traning.
 
 ```
 python record.py env_aug=True bc_weight=/path/to/weight record_path=/path/to/record agent=baku suite=libero dataloader=libero suite/task=libero_10 suite.hidden_dim=256 
 ```
+
+Using select/inference.py to select next roung traning demonstrations.
+Modify the save_dir and model_weight, num_to_save and select_mode in the select/config_inf.yaml 
+```
+python inference.py
+```
+
+Train second round
+
+set the saved demonstrations path in train config to save_dir and set the use_save_demo to True 
+
