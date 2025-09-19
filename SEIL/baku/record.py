@@ -122,7 +122,7 @@ class WorkspaceIL:
         for env_idx in range(self.envs_till_idx):
             # save per environment 
             data= {}
-            data['task_emb'] = np.zeros(384) # 暫時寫死
+            data['task_emb'] = np.zeros(384) 
             data['observations'] = []
             data['actions'] = []
             data['states'] = []
@@ -160,7 +160,7 @@ class WorkspaceIL:
                 else:
                     prompt = None
 
-                if episode == 0: # 只记录第0个
+                if episode == 0: 
                     data['task_emb'] = prompt['task_emb']
                 # plot obs with cv2
                 while not time_step.last():
