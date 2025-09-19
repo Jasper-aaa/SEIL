@@ -91,7 +91,7 @@ class WorkspaceIL:
         self.record =  cfg.record
         
         if self.record:
-            if cfg.fix_play_seed:
+            if not cfg.env_aug:
                 self.play_seed = np.arange(100,101+self.cfg.suite.num_eval_episodes).tolist()
             else:
                 print("using seed",cfg.record_seed)
