@@ -81,7 +81,6 @@ def main(cfg: DictConfig):
         train_loss = running_loss / total
         train_acc = correct / total
 
-        # ---- Validation ----
         if epoch > 0 and epoch % cfg.eval_epoch==0:
             model.eval()
             val_loss, val_total, val_correct = 0.0, 0, 0
@@ -102,7 +101,6 @@ def main(cfg: DictConfig):
                     val_bar.set_postfix(loss=loss.item())
             val_loss = val_loss / val_total
             val_acc = val_correct / val_total
-            # ---- wandb记录 ----
             wandb.log({
                 "epoch": epoch + 1,
                 # "train/loss": train_loss,
