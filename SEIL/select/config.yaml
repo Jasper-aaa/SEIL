@@ -19,7 +19,7 @@ data:
     ]
 
 model:
-  h_dim: 256          # 输入特征长度
+  h_dim: 256         
   action_dim: 7
   n_blocks: 2
   n_heads: 1
