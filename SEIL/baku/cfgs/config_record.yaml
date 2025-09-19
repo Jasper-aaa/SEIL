@@ -42,7 +42,7 @@ num_demo_per_round: none
 record: true
 record_path: 
 record_seed: ${now:%m%d%H%M%S} # Make sure random init state
-fix_play_seed: false
+env_aug: true
 # expert dataset
 expert_dataset: ${dataloader.bc_dataset}
 
