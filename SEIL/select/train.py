@@ -9,6 +9,7 @@ from tqdm import tqdm
 import wandb
 from model import DecisionTransformer,SeqClassifier
 from collate_function import collate_fn
+# Remember to set the NAME2CLASS.py the map between task name and cls_id
 
 @hydra.main(config_path=".", config_name="config")
 def main(cfg: DictConfig):
