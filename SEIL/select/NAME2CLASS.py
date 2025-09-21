@@ -14,7 +14,16 @@ LIBERO_10= {
 'pick_up_the_book_and_place_it_in_the_back_compartment_of_the_caddy':9
 }
 LIBERO_GOAL= {
-    'example':0
+    'open_the_middle_drawer_of_the_cabinet':0,
+    'put_the_bowl_on_the_stove':1,
+    'put_the_wine_bottle_on_top_of_the_cabinet':2,
+    'open_the_top_drawer_and_put_the_bowl_inside':3,
+    'put_the_bowl_on_top_of_the_cabinet':4,
+    'turn_on_the_stove':5,
+    'push_the_plate_to_the_front_of_the_stove':6,
+    'put_the_cream_cheese_in_the_bowl':7,
+    'put_the_bowl_on_the_plate':8,
+    'put_the_wine_bottle_on_the_rack':9
 }
 
 LIBERO_SPATIAL= {
