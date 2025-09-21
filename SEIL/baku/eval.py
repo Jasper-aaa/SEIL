@@ -66,7 +66,7 @@ class WorkspaceIL:
                 self.expert_replay_loader.dataset._max_action_dim
             )
         if self.cfg.suite.task_make_fn.benchmarking:
-            self.env, self.task_descriptions,self.init_states = hydra.utils.call(self.cfg.suite.task_make_fn) # for libero_90 创建了90个环境 当然还有90个description
+            self.env, self.task_descriptions,self.init_states = hydra.utils.call(self.cfg.suite.task_make_fn) 
         else:
             self.env, self.task_descriptions = hydra.utils.call(self.cfg.suite.task_make_fn)
             self.init_states = None
