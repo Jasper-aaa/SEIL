@@ -46,8 +46,10 @@ python inference.py
 ```
 
 And train the second round model based on same process
+set the saved demonstrations path in train config to save_dir and set the use_save_demo to True 
 
- 
+
+
 You can find the main changes in the following files
 
 ```
@@ -60,5 +62,5 @@ We modified the dataset script in baku/read_dara/* to accommodate the generated 
 We Implement the Light-weight Selector in 'select' folder
 ```
 
-set the saved demonstrations path in train config to save_dir and set the use_save_demo to True 
+
 
