@@ -11,10 +11,9 @@ conda env create -f conda_env.yml
 ```
 
 ## Data
+Use the instructions in BAKU to prepare your LIBERO data
 https://github.com/siddhanthaldar/BAKU/blob/main/Instructions.md
-```
-We use LIBERO Dataset
-```
+
 ## Evolving 
 
 Follow the _Train fewshot model -> Train selector -> Record -> Select -> Train_ loop.
@@ -48,7 +47,12 @@ python inference.py
 And train the second round model based on same process
 set the saved demonstrations path in train config to save_dir and set the use_save_demo to True 
 
+## EVAL 
 
+use the eval command and benchmarking to evaluate the model in LIBERO benchmark
+```
+python eval.py benchmarking=True agent=baku suite=libero dataloader=libero suite/task=libero_10 suite.hidden_dim=256 bc_weight=/path/to/weight
+```
 
 You can find the main changes in the following files
 
