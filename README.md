@@ -11,11 +11,13 @@ conda env create -f conda_env.yml
 ```
 
 ## Data
+https://github.com/siddhanthaldar/BAKU/blob/main/Instructions.md
+```
+We use LIBERO Dataset
+```
+## Evolving 
 
-```
-please following the instrcution to prepare Libero Dataset
-```
-Please follow the Train fewshot model -> Train selector -> Record -> Select -> Training loop.
+Follow the _Train fewshot model -> Train selector -> Record -> Select -> Train_ loop.
 
 To train the k-shot model in libero_long:
 
@@ -43,7 +45,10 @@ Modify the save_dir and model_weight, num_to_save and select_mode in the select/
 python inference.py
 ```
 
-We summarize the main changes as follows:
+And train the second round model based on same process
+
+ 
+You can find the main changes in the following files
 
 ```
 Added comprehensive libero data processing in config and dataset;
@@ -54,8 +59,6 @@ We modified the dataset script in baku/read_dara/* to accommodate the generated 
 
 We Implement the Light-weight Selector in 'select' folder
 ```
-
-Train second round
 
 set the saved demonstrations path in train config to save_dir and set the use_save_demo to True 
 
