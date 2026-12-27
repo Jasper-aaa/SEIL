@@ -1,6 +1,6 @@
 bc_dataset:
   _target_: read_data.libero.BCDataset
-  path: 
+  path: ${root_dir}
   suite: ${suite.task.suite}
   scenes: ${suite.task.scenes}
   tasks: ${suite.task.tasks}

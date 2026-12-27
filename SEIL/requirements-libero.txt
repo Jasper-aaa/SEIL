@@ -1,0 +1,24 @@
+# Python 3.11, for SEIL with BAKU and the LIBERO simulator.
+# Add the LIBERO checkout to PYTHONPATH as shown in the README.
+torch==2.7.1
+torchvision==0.22.1
+numpy==1.26.4
+hydra-core==1.3.2
+hydra-submitit-launcher==1.2.0
+einops>=0.7
+dm-env==1.6
+gym==0.26.2
+robosuite==1.4.1
+mujoco==3.2.3
+bddl==1.0.1
+easydict
+future
+matplotlib
+opencv-python==4.11.0.86
+imageio[ffmpeg]
+tensorboard
+termcolor
+tqdm
+h5py
+sentence-transformers==3.4.1
+transformers==4.48.3

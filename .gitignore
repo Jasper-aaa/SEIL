@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+outputs/
+multirun/
+selector_weights/
+selector_results/

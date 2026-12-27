@@ -1,13 +1,8 @@
-
-
-import math
 import torch
 import torchvision
 import torch.nn as nn
 import torch.nn.functional as F
-from einops import rearrange, repeat
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
-
 
 
 class SpatialSoftmax(nn.Module):
@@ -22,6 +17,7 @@ class SpatialSoftmax(nn.Module):
         pos_x, pos_y = torch.meshgrid(
             torch.linspace(-1, 1, in_w).float(),
             torch.linspace(-1, 1, in_h).float(),
+            indexing='ij',
         )
 
         pos_x = pos_x.reshape(1, in_w * in_h)
@@ -82,155 +78,112 @@ class SpatialProjection(nn.Module):
 
 
 class ResnetEncoder(nn.Module):
-
-    def __init__(self,input_shape,output_size,pretrained=False,freeze=False,remove_layer_num=2):
+    def __init__(self, input_shape, output_size, pretrained=False, freeze=False):
         super().__init__()
-        assert remove_layer_num <= 5, "[error] please only remove <=5 layers"
-        layers = list(torchvision.models.resnet18(pretrained=pretrained).children())[
-            :-remove_layer_num
-        ]
-        self.remove_layer_num = remove_layer_num
-        assert (
-            len(input_shape) == 3
-        ), "[error] input shape of resnet should be (C, H, W)"
-
-
-        in_channels = input_shape[0]
-        if in_channels != 3:  # has eye_in_hand, increase channel size
-            conv0 = nn.Conv2d(
-                in_channels=in_channels,
-                out_channels=64,
-                kernel_size=(7, 7),
-                stride=(2, 2),
-                padding=(3, 3),
-                bias=False,
-            )
-            self.conv0 = conv0
-
-            self.resnet18_base = nn.Sequential(*layers[1:4])
-        
-            self.block_1 = layers[4][0]
-            self.block_2 = layers[4][1]
-            self.block_3 = layers[5][0]
-            self.block_4 = layers[5][1]
-            self.blocks = [self.block_1,self.block_2,self.block_3,self.block_4]
-            ### 2. project the encoded input to a latent space
-            x = torch.zeros(1, *input_shape)
-            y = self.block_4(
-            self.block_3(self.block_2(self.block_1(self.resnet18_base(self.conv0(x)))))
-        )
+        if hasattr(torchvision.models, "ResNet18_Weights"):
+            weights = torchvision.models.ResNet18_Weights.DEFAULT if pretrained else None
+            backbone = torchvision.models.resnet18(weights=weights)
         else:
-            self.conv0 = None
-            self.resnet18_base = nn.Sequential(*layers[0:4])
-            self.block_1 = layers[4][0]
-            self.block_2 = layers[4][1]
-            self.block_3 = layers[5][0]
-            self.block_4 = layers[5][1]
-            self.blocks = [self.block_1,self.block_2,self.block_3,self.block_4]
-            ### 2. project the encoded input to a latent space
-            x = torch.zeros(1, *input_shape)
-            y = self.block_4(
-            self.block_3(self.block_2(self.block_1(self.resnet18_base(x))))
-        )
-
-        output_shape = y.shape  # compute the out dim
-
+            backbone = torchvision.models.resnet18(pretrained=pretrained)
+        layers = list(backbone.children())
+        # Keep the original module names for strict state_dict loading.
+        self.conv0 = None
+        if input_shape[0] != 3:
+            self.conv0 = nn.Conv2d(input_shape[0], 64, 7, stride=2, padding=3, bias=False)
+        start = 0 if self.conv0 is None else 1
+        self.resnet18_base = nn.Sequential(*layers[start:4])
+        self.block_1, self.block_2 = layers[4]
+        self.block_3, self.block_4 = layers[5]
+        self.blocks = [self.block_1, self.block_2, self.block_3, self.block_4]
+        self.freeze = freeze
         if freeze:
-            for param in self.resnet18_base.parameters():
-                param.requires_grad = False
-           
-            for block in self.blocks:
-                for param in block.parameters():
-                    param.requires_grad = False
+            self.requires_grad_(False)
 
+        # Shape inference must leave pretrained BatchNorm statistics intact.
+        self.eval()
+        with torch.no_grad():
+            shape = self._features(torch.zeros(1, *input_shape)).shape[1:]
+        self.projection_layer = SpatialProjection(shape, output_size)
+        self.train()
 
-        # self.projection_layer = SpatialProjection(output_shape[1:], output_size)
-        self.projection_layer = SpatialProjection(output_shape[1:], output_size)
-        self.output_shape = self.projection_layer(y).shape
-        
-    def forward(self, x,):
-        # # preprocess
-        # preprocess = nn.Sequential(self.normlayer)
-        # x = preprocess(x)
+    def train(self, mode=True):
+        super().train(mode)
+        if self.freeze:
+            for module in [self.resnet18_base, *self.blocks]:
+                module.eval()
+        return self
+
+    def _features(self, x):
         if self.conv0 is not None:
             x = self.conv0(x)
-        try:
-            h = self.resnet18_base(x)
-        except TypeError as e:
-            print("Caught a TypeError:", e)
-            print("Input Type:", type(x))
-            print("Input shape:", x.shape)
-            # print("Weight Type:", type(conv_layer.weight))
-            # print("Bias Type:", type(conv_layer.bias))
-            # print("Stride:", conv_layer.stride)
-            # print("Padding:", conv_layer.padding)
-            # print("Dilation:", conv_layer.dilation)
+        x = self.resnet18_base(x)
         for block in self.blocks:
-            h = block(h)
+            x = block(x)
+        return x
 
-        h = self.projection_layer(h)
-        return h
-        
+    def forward(self, x):
+        return self.projection_layer(self._features(x))
+
+
 class Seq2SeqEncoder(nn.Module):
-    def __init__(self, input_dim, embedding_dim, hidden_dim, n_layers, dropout,img_shape=None):
+    def __init__(self, input_dim, embedding_dim, hidden_dim, n_layers, dropout,
+                 img_shape=None, pretrain_img_encoder=False, freeze_img_encoder=True):
         super().__init__()
-        self.hidden_dim = hidden_dim
-        self.n_layers = n_layers
         self.embedding = nn.Linear(input_dim, embedding_dim)
-        # 加入img_encoder 
+        self.img_encoder = None
         if img_shape is not None:
-            self.img_encoder = ResnetEncoder(img_shape,embedding_dim,freeze=True)
-
+            self.img_encoder = ResnetEncoder(
+                img_shape, embedding_dim,
+                pretrained=pretrain_img_encoder, freeze=freeze_img_encoder,
+            )
         self.rnn = nn.LSTM(
-            embedding_dim, hidden_dim, n_layers, 
-            dropout=dropout if n_layers > 1 else 0,batch_first=True,
-        )  # 只有多层才加dropout
+            embedding_dim, hidden_dim, n_layers,
+            dropout=dropout if n_layers > 1 else 0, batch_first=True,
+        )
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, src, img=None,lengths=None):
-        embedded = self.dropout(self.embedding(src))  # [src_len, batch_size, embedding_dim]
-        # import pdb;pdb.set_trace()
-        
+    def forward(self, src, img=None, lengths=None):
+        embedded = self.dropout(self.embedding(src))
+        if (img is None) != (self.img_encoder is None):
+            raise ValueError("Image input must match the configured selector architecture")
         if img is not None:
-            img_token = self.img_encoder(img)
-            img_token = img_token.unsqueeze(1)
-            # import pdb;pdb.set_trace()
-            embedded = torch.cat((img_token,embedded),dim=1)
-        
+            img_token = self.img_encoder(img).unsqueeze(1)
+            embedded = torch.cat((img_token, embedded), dim=1)
+            if lengths is not None:
+                lengths = [length + 1 for length in lengths]
         if lengths is not None:
             embedded = pack_padded_sequence(embedded, lengths, batch_first=True, enforce_sorted=False)
-            outputs, (hidden, cell) = self.rnn(embedded)
+        outputs, (hidden, cell) = self.rnn(embedded)
+        if lengths is not None:
             outputs, _ = pad_packed_sequence(outputs, batch_first=True)
-        else:
-            outputs, (hidden, cell) = self.rnn(embedded)
         return outputs, hidden, cell
 
+
 class SeqClassifier(nn.Module):
-    def __init__(self, input_dim, embedding_dim, hidden_dim, n_layers, dropout, num_cls,img_shape=None):
+    def __init__(self, input_dim, embedding_dim, hidden_dim, n_layers, dropout, num_cls,
+                 img_shape=None, pretrain_img_encoder=False, freeze_img_encoder=True):
         super().__init__()
-        self.encoder = Seq2SeqEncoder(input_dim, embedding_dim, hidden_dim, n_layers, dropout,img_shape)
+        self.encoder = Seq2SeqEncoder(
+            input_dim, embedding_dim, hidden_dim, n_layers, dropout, img_shape,
+            pretrain_img_encoder, freeze_img_encoder,
+        )
         self.classifier = nn.Linear(hidden_dim, num_cls)
 
-    def forward(self, src,img=None,lengths=None):
-        outputs, hidden, cell = self.encoder(src,img,lengths)    # src: [src_len, batch]
-        # hidden: [n_layers, batch, hidden_dim]
-        feature = hidden[-1]  # [batch, hidden_dim]
-        logits = self.classifier(feature)  # [batch, num_classes]
-        return logits
+    def forward(self, src, img=None, lengths=None):
+        _, hidden, _ = self.encoder(src, img, lengths)
+        return self.classifier(hidden[-1])
 
 
-
-
-if __name__=="__main__":
-    print("test image encoder:")
-    input_img = torch.randn(8,6,124,124)
-    image_encoder = ResnetEncoder((3,124,124),256,freeze=True)
-    input_dim = 7
-    embedding_dim = 256
-    hidden_dim = 512
-    n_layers = 2
-    dropout = 0.5
-    classifier =SeqClassifier(input_dim, embedding_dim, hidden_dim, n_layers, dropout,10,img_shape=(6,124,124))
-    src = torch.randn(8,200,7)  #  batch size 32
-    outputs= classifier(src,input_img)
-    print("classifer input shape:{},output shape:{}".format(src.shape,outputs.shape))
+def build_classifier(cfg, img_shape, *, load_checkpoint=False):
+    # A complete checkpoint already contains the ResNet weights.
+    return SeqClassifier(
+        input_dim=cfg.action_dim,
+        embedding_dim=128,
+        hidden_dim=cfg.h_dim,
+        n_layers=cfg.n_blocks,
+        dropout=cfg.drop_p,
+        num_cls=cfg.num_cls,
+        img_shape=img_shape if cfg.use_img else None,
+        pretrain_img_encoder=cfg.pretrain_img_encoder and not load_checkpoint,
+        freeze_img_encoder=cfg.freeze_img_encoder,
+    )

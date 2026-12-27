@@ -1,3 +1,4 @@
+import argparse
 import os
 import h5py
 import pickle as pkl
@@ -9,9 +10,16 @@ from libero.libero.envs import OffScreenRenderEnv
 
 from sentence_transformers import SentenceTransformer
 
-DATASET_PATH = Path("")
-BENCHMARKS = ["libero_goal", "libero_object","libero_spatial"]
-SAVE_DATA_PATH = Path("")
+parser = argparse.ArgumentParser(description="Render LIBERO HDF5 files into BAKU demonstrations")
+parser.add_argument("--dataset-path", required=True, type=Path)
+parser.add_argument("--save-path", required=True, type=Path)
+parser.add_argument("--suites", nargs="+", default=[
+    "libero_10", "libero_goal", "libero_object", "libero_spatial"
+])
+args = parser.parse_args()
+DATASET_PATH = args.dataset_path
+BENCHMARKS = args.suites
+SAVE_DATA_PATH = args.save_path
 img_size = (128, 128)
 
 # create save directory
@@ -21,13 +29,15 @@ SAVE_DATA_PATH.mkdir(parents=True, exist_ok=True)
 benchmark_dict = benchmark.get_benchmark_dict()
 
 # load sentence transformer
-lang_model = SentenceTransformer()
+lang_model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 
 # Total number of tasks
 num_tasks = 0
 for benchmark in BENCHMARKS:
     benchmark_path = DATASET_PATH / benchmark
-    num_tasks += len(list(benchmark_path.glob("*.hdf5")))
+    num_tasks += len(list(benchmark_path.glob("*_demo.hdf5")))
+if not num_tasks:
+    raise FileNotFoundError(f"No <suite>/*_demo.hdf5 found under {DATASET_PATH}")
 
 tasks_stored = 0
 for benchmark in BENCHMARKS:
@@ -40,12 +50,12 @@ for benchmark in BENCHMARKS:
     # Init env benchmark suite
     task_suite = benchmark_dict[benchmark]()
 
-    for task_file in benchmark_path.glob("*.hdf5"):
+    for task_file in sorted(benchmark_path.glob("*_demo.hdf5")):
         print(f"Processing {tasks_stored+1}/{num_tasks}: {task_file}")
         data = h5py.File(task_file, "r")["data"]
 
         # Init env
-        task_name = str(task_file).split("/")[-1][:-10]
+        task_name = task_file.stem.removesuffix("_demo")
         # get task id from list of task names
         task_id = task_suite.get_task_names().index(task_name)
         # create environment
@@ -107,9 +117,7 @@ for benchmark in BENCHMARKS:
             rewards.append(np.array(demo_data["rewards"], dtype=np.float32))
 
         # save data
-        save_data_path = save_benchmark_path / (
-            str(task_file).split("/")[-1][:-10] + ".pkl"
-        )
+        save_data_path = save_benchmark_path / f"{task_name}.pkl"
         with open(save_data_path, "wb") as f:
             pkl.dump(
                 {
@@ -123,4 +131,6 @@ for benchmark in BENCHMARKS:
             )
         print(f"Saved to {str(save_data_path)}")
 
+        data.file.close()
+        env.close()
         tasks_stored += 1

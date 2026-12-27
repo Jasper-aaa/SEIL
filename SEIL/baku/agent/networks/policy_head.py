@@ -1,13 +1,10 @@
 import einops
-import robomimic.utils.tensor_utils as TensorUtils
 import torch
 import torch.distributions as D
 import torch.nn as nn
 import torch.nn.functional as F
 
 import utils
-from agent.networks.utils.diffusion_policy import DiffusionPolicy
-from agent.networks.utils.vqbet.pretrain_vqvae import init_vqvae, pretrain_vqvae
 from agent.networks.mlp import MLP
 
 ######################################### Deterministic Head #########################################
@@ -127,6 +124,8 @@ class GMMHead(nn.Module):
 
     def forward(self, x, stddev=None, **kwargs):
         if x.ndim == 3:
+            import robomimic.utils.tensor_utils as TensorUtils
+
             means, scales, logits = TensorUtils.time_distributed(x, self.forward_fn)
         elif x.ndim < 3:
             means, scales, logits = self.forward_fn(x)
@@ -311,6 +310,8 @@ class VQBeTHead(nn.Module):
             "action_dim": output_size,
             "device": device,
         }
+        from agent.networks.utils.vqbet.pretrain_vqvae import init_vqvae
+
         self._vqvae_model = init_vqvae(config)
         self._G = self._vqvae_model.vqvae_groups  # G(number of groups)
         self._C = self._vqvae_model.vqvae_n_embed  # C(number of code integers)
@@ -344,6 +345,8 @@ class VQBeTHead(nn.Module):
         self._criterion = FocalLoss(gamma=2.0)
 
     def discretize(self, config, actions):
+        from agent.networks.utils.vqbet.pretrain_vqvae import pretrain_vqvae
+
         self._vqvae_model = pretrain_vqvae(self._vqvae_model, config, actions)
         self._vqvae_model.eval()
         for param in self._vqvae_model.vq_layer.parameters():
@@ -598,6 +601,8 @@ class DiffusionHead(nn.Module):
         loss_coef=100.0,
     ):
         super().__init__()
+
+        from agent.networks.utils.diffusion_policy import DiffusionPolicy
 
         self.net = DiffusionPolicy(
             obs_dim=input_size,

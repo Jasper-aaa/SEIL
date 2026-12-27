@@ -64,8 +64,9 @@ class WorkspaceIL:
             self.cfg.suite.task_make_fn.max_action_dim = (
                 self.expert_replay_loader.dataset._max_action_dim
             )
-        # benchmark is not required
-        self.env, self.task_descriptions = hydra.utils.call(self.cfg.suite.task_make_fn)
+        envs = hydra.utils.call(self.cfg.suite.task_make_fn)
+        self.env, self.task_descriptions = envs[:2]
+        self.init_states = envs[2] if cfg.benchmarking else None
 
         # create agent
         self.agent = make_agent(
@@ -74,9 +75,7 @@ class WorkspaceIL:
         # create ema agent
         self.use_ema = self.cfg.use_ema
         if self.use_ema:
-            print("#######################")
-            print("###Traning EMA Model###")
-            print("#######################")
+            print(f"Training EMA model with decay {cfg.ema_decay}")
             model_keys = ["actor", "encoder"]
             if self.agent.obs_type == "pixels" and self.agent.use_proprio:
                 model_keys += ["proprio_projector"] 
@@ -84,14 +83,13 @@ class WorkspaceIL:
             if self.agent.use_language:
                 model_keys += ["language_projector"]
 
-            self.ema_model_keys = model_keys
-            # 未保持一致，并没有加入seperate encoder的情况
-            self.ema_models = {
-                k: copy.deepcopy(self.agent.__dict__[k]) for k in self.ema_model_keys
-            }
+            self.base_models = {k: getattr(self.agent, k) for k in model_keys}
+            if self.agent.separate_encoders:
+                encoders = self.base_models.pop("encoder")
+                self.base_models.update({f"encoder_{k}": v for k, v in encoders.items()})
+            self.ema_models = copy.deepcopy(self.base_models)
             for ema_model in self.ema_models.values():
-                for param in ema_model.parameters():
-                    param.requires_grad_(False)
+                ema_model.requires_grad_(False)
 
         self.envs_till_idx = self.expert_replay_loader.dataset.envs_till_idx
 
@@ -132,6 +130,7 @@ class WorkspaceIL:
         successes = []
 
         num_envs = self.envs_till_idx
+        total_steps = 0
 
         for env_idx in range(num_envs):
             print(f"evaluating env {env_idx}")
@@ -140,7 +139,10 @@ class WorkspaceIL:
             success = []
 
             while eval_until_episode(episode):
-                time_step = self.env[env_idx].reset()
+                if self.init_states is None:
+                    time_step = self.env[env_idx].reset()
+                else:
+                    time_step = self.env[env_idx].reset(init_state=self.init_states[env_idx][episode])
                 self.agent.buffer_reset()
                 step = 0
 
@@ -173,6 +175,7 @@ class WorkspaceIL:
                     total_reward += time_step.reward
                     step += 1
 
+                total_steps += step
                 episode += 1
                 success.append(time_step.observation["goal_achieved"])
             self.video_recorder.save(f"{self.global_step}_env{env_idx}.mp4")
@@ -189,7 +192,7 @@ class WorkspaceIL:
                 log(f"success_env{env_idx}", successes[env_idx])
             log("episode_reward", np.mean(episode_rewards[:num_envs]))
             log("success", np.mean(successes))
-            log("episode_length", step * self.cfg.suite.action_repeat / episode)
+            log("episode_length", total_steps * self.cfg.suite.action_repeat / (num_envs * episode))
             log("episode", self.global_episode)
             log("step", self.global_step)
         result_dict = {
@@ -228,8 +231,8 @@ class WorkspaceIL:
             metrics = self.agent.update(self.expert_replay_iter, self.global_step)
             # ema update
             if self.use_ema:
-                for k in self.ema_model_keys:
-                    utils.ema_update(self.ema_models[k], self.agent.__dict__[k], decay=0.995)
+                for key, model in self.base_models.items():
+                    utils.ema_update(self.ema_models[key], model, decay=self.cfg.ema_decay)
 
             self.logger.log_metrics(metrics, self.global_frame, ty="train")
 
@@ -267,46 +270,35 @@ class WorkspaceIL:
         snapshot_dir = self.work_dir / "ema_snapshot"
         snapshot_dir.mkdir(exist_ok=True)
         snapshot = snapshot_dir / f"{self.global_step}.pt"
-        payload = {}
-        payload.update(self.ema_models)
+        payload = {key: model.state_dict() for key, model in self.ema_models.items()}
         with snapshot.open("wb") as f:
             torch.save(payload, f)
 
 
     def load_snapshot(self, snapshots):
-        # bc
-        with snapshots["bc"].open("rb") as f:
-            payload = torch.load(f)
-        agent_payload = {}
-        for k, v in payload.items():
-            if k not in self.__dict__:
-                agent_payload[k] = v
+        payload = utils.load_policy_snapshot(snapshots["bc"], self.device)
         if "vqvae" in snapshots:
-            with snapshots["vqvae"].open("rb") as f:
-                payload = torch.load(f)
-            agent_payload["vqvae"] = payload
-        self.agent.load_snapshot(agent_payload, eval=False)
+            payload["vqvae"] = utils.load_policy_snapshot(snapshots["vqvae"], self.device)
+        self.agent.load_snapshot(payload, eval=False)
+        if self.use_ema:
+            for key, model in self.base_models.items():
+                self.ema_models[key].load_state_dict(model.state_dict())
 
 
 @hydra.main(config_path="cfgs", config_name="config")
 def main(cfg):
-    from train import WorkspaceIL as W
-
-    root_dir = Path.cwd()
-    workspace = W(cfg)
-
-    # Load weights
-    if cfg.load_bc:
-        snapshots = {}
-        bc_snapshot = Path(cfg.bc_weight)
-        if not bc_snapshot.exists():
-            raise FileNotFoundError(f"bc weight not found: {bc_snapshot}")
-        print(f"loading bc weight: {bc_snapshot}")
-        snapshots["bc"] = bc_snapshot
-        workspace.load_snapshot(snapshots)
-
-    workspace.train()
-    print("---****finish****---")
+    workspace = WorkspaceIL(cfg)
+    try:
+        if cfg.load_bc:
+            bc_snapshot = Path(hydra.utils.to_absolute_path(cfg.bc_weight))
+            if not bc_snapshot.is_file():
+                raise FileNotFoundError(f"bc weight not found: {bc_snapshot}")
+            print(f"loading bc weight: {bc_snapshot}")
+            workspace.load_snapshot({"bc": bc_snapshot})
+        workspace.train()
+    finally:
+        for env in workspace.env:
+            env.close()
 
 
 if __name__ == "__main__":

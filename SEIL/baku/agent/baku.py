@@ -672,9 +672,9 @@ class BCAgent:
         if self.temporal_agg:
             action = action.view(-1, self.num_queries, self._act_dim)
             self.all_time_actions[[step], step : step + self.num_queries] = action[-1:]
-            actions_for_curr_step = self.all_time_actions[:, step]
-            actions_populated = torch.all(actions_for_curr_step != 0, axis=1)
-            actions_for_curr_step = actions_for_curr_step[actions_populated]
+            # Only recent chunks cover this step. Zero is a valid action component.
+            first = max(0, step - self.num_queries + 1)
+            actions_for_curr_step = self.all_time_actions[first : step + 1, step]
             k = 0.01
             exp_weights = np.exp(-k * np.arange(len(actions_for_curr_step)))
             exp_weights = exp_weights / exp_weights.sum()
@@ -852,12 +852,8 @@ class BCAgent:
             if self.policy_head == "diffusion" and step % 10 == 0:
                 self.actor._action_head.net.ema_step()
 
-            if self.use_tb:
-                for key, value in actor_loss.items():
-                    metrics[key] = value.item()
-
-                
-            return metrics
+            # The training logger also needs actor_loss when TensorBoard is off.
+            return {key: value.item() for key, value in actor_loss.items()}
 
         else:
             stddev = utils.schedule(self.stddev_schedule, step)

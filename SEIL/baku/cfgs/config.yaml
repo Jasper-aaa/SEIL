@@ -6,7 +6,7 @@ defaults:
   - override hydra/launcher: submitit_local
 
 # Root Dir
-root_dir: 
+root_dir: ???  # Directory containing <suite>/<task>.pkl
 
 # misc
 seed: 2
@@ -17,11 +17,11 @@ use_tb: true
 batch_size: 64
 
 #### experiment flag
-use_save_demo: true ###
-save_demo_path: [
-  ]
+use_save_demo: false
+save_demo_path: []
 num_demo_per_round: []
-use_ema: false
+use_ema: false  # enable for SEIL with agent=baku
+ema_decay: 0.999
 
 # experiment
 obs_type: "pixels" # pixels, features
@@ -46,16 +46,12 @@ num_queries: 10
 expert_dataset: ${dataloader.bc_dataset}
 
 # Load weights
-load_bc: true
+load_bc: false
 bc_weight: 
 
 hydra:
   run:
-    dir: 
+    dir: outputs/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
   sweep:
-    dir: 
+    dir: multirun/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
     subdir: ${hydra.job.num}
-  launcher:
-    tasks_per_node: 1
-    nodes: 1
-    submitit_folder:

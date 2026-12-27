@@ -1,25 +1,24 @@
+import os
 from collections import deque
 from typing import Any, NamedTuple
 
-import gym
-from gym import Wrapper, spaces
-from gym.wrappers import FrameStack
-
+import cv2
 import dm_env
 import numpy as np
+import torch
 from dm_env import StepType, specs, TimeStep
-
-import os
-import cv2
-from libero.libero import benchmark, get_libero_path
-from libero.libero.envs import OffScreenRenderEnv
-
-from sentence_transformers import SentenceTransformer
-
-sentence_encoder = SentenceTransformer("")
+from gym import spaces
 
 
-class RGBArrayAsObservationWrapper(dm_env.Environment):
+class _Wrapper(dm_env.Environment):
+    def close(self):
+        self._env.close()
+
+    def __getattr__(self, name):
+        return getattr(self._env, name)
+
+
+class RGBArrayAsObservationWrapper(_Wrapper):
     """
     Use env.render(rgb_array) as observation
     rather than the observation environment provides
@@ -40,9 +39,6 @@ class RGBArrayAsObservationWrapper(dm_env.Environment):
         self.observation_space = spaces.Box(
             low=0, high=255, shape=dummy_obs.shape, dtype=dummy_obs.dtype
         )
-
-        # task emb
-        self.task_emb = sentence_encoder.encode(self._env.language_instruction)
 
         # Action spec
         action_spec = self._env.env.action_spec
@@ -87,9 +83,7 @@ class RGBArrayAsObservationWrapper(dm_env.Environment):
             name="joint_states",
         )
 
-        eef_state = np.concatenate(
-                    [obs["robot0_eef_pos"], obs["robot0_eef_quat"]]
-                )
+        eef_state = np.concatenate([obs["robot0_eef_pos"], obs["robot0_eef_quat"]])
         self._obs_spec["eef_states"] = specs.BoundedArray(
             shape=eef_state.shape,
             dtype=np.float32,
@@ -104,64 +98,43 @@ class RGBArrayAsObservationWrapper(dm_env.Environment):
             minimum=-np.inf,
             maximum=np.inf,
             name="gripper_states",
-        )   
-
+        )
 
         self.render_image = None
 
-    def reset(self,init_state=None,**kwargs):
-        self._step = 0
+    def reset(self, init_state=None, **kwargs):
+        self.episode_steps = 0
+        # Clear the previous controller and episode before restoring the benchmark
+        # state. Only the observation returned *after* restoration is a first frame.
+        obs = self._env.reset(**kwargs)
         if init_state is not None:
             obs = self._env.set_init_state(init_state)
-        else:
-            obs = self._env.reset(**kwargs)
-        self.render_image = obs["agentview_image"][::-1, :]
-
-        observation = {}
-        observation["pixels"] = obs["agentview_image"][::-1, :]
-        observation["pixels_egocentric"] = obs["robot0_eye_in_hand_image"][::-1, :]
-        observation["proprioceptive"] = np.concatenate(
-            [obs["robot0_joint_pos"], obs["robot0_gripper_qpos"]]
-        )
-        # SAVE:reset 
-        observation["joint_states"] = obs["robot0_joint_pos"]
-        observation["eef_states"] = np.concatenate(
-                    [obs["robot0_eef_pos"], obs["robot0_eef_quat"]]
-                )
-        observation["gripper_states"] = obs["robot0_gripper_qpos"]
-        # get state
-        observation["features"] = np.zeros(self._max_state_dim)
-        state = self._env.get_sim_state()  # TODO: Change to robot state
-        observation["features"][: state.shape[0]] = state
-        observation["task_emb"] = self.task_emb
-        observation["goal_achieved"] = False
-        return observation
+        return self._observation(obs, success=False)
 
     def step(self, action):
-        self._step += 1
+        self.episode_steps += 1
         obs, reward, done, info = self._env.step(action)
+        success = done and self._env.check_success()
+        return self._observation(obs, success), reward, done, info
+
+    def _observation(self, obs, success):
         self.render_image = obs["agentview_image"][::-1, :]
-
-        observation = {}
-        observation["pixels"] = obs["agentview_image"][::-1, :]
-        observation["pixels_egocentric"] = obs["robot0_eye_in_hand_image"][::-1, :]
-        observation["proprioceptive"] = np.concatenate(
-            [obs["robot0_joint_pos"], obs["robot0_gripper_qpos"]]
-        )
-        # SAVE:添加一些我们需要save的东西
-        observation["joint_states"] = obs["robot0_joint_pos"]
-        observation["eef_states"] = np.concatenate(
-                    [obs["robot0_eef_pos"], obs["robot0_eef_quat"]]
-                )
-        observation["gripper_states"] = obs["robot0_gripper_qpos"]
-
-        # get state
-        observation["features"] = np.zeros(self._max_state_dim)
-        state = self._env.get_sim_state()  # TODO: Change to robot state
-        observation["features"][: state.shape[0]] = state
-        observation["task_emb"] = self.task_emb
-        observation["goal_achieved"] = done
-        return observation, reward, done, info
+        state = self._env.get_sim_state()
+        features = np.zeros(self._max_state_dim)
+        features[: len(state)] = state
+        # Policies use the language embedding from the expert dataset prompt.
+        return {
+            "pixels": self.render_image,
+            "pixels_egocentric": obs["robot0_eye_in_hand_image"][::-1, :],
+            "proprioceptive": np.concatenate(
+                [obs["robot0_joint_pos"], obs["robot0_gripper_qpos"]]
+            ),
+            "joint_states": obs["robot0_joint_pos"],
+            "eef_states": np.concatenate([obs["robot0_eef_pos"], obs["robot0_eef_quat"]]),
+            "gripper_states": obs["robot0_gripper_qpos"],
+            "features": features,
+            "goal_achieved": bool(success),
+        }
 
     def observation_spec(self):
         return self._obs_spec
@@ -172,11 +145,8 @@ class RGBArrayAsObservationWrapper(dm_env.Environment):
     def render(self, mode="rgb_array", width=256, height=256):
         return cv2.resize(self.render_image, (width, height))
 
-    def __getattr__(self, name):
-        return getattr(self._env, name)
 
-
-class ActionRepeatWrapper(dm_env.Environment):
+class ActionRepeatWrapper(_Wrapper):
     def __init__(self, env, num_repeats):
         self._env = env
         self._num_repeats = num_repeats
@@ -199,14 +169,11 @@ class ActionRepeatWrapper(dm_env.Environment):
     def action_spec(self):
         return self._env.action_spec()
 
-    def reset(self, init_state=None,**kwargs):
-        return self._env.reset(**kwargs)
-
-    def __getattr__(self, name):
-        return getattr(self._env, name)
+    def reset(self, init_state=None, **kwargs):
+        return self._env.reset(init_state=init_state, **kwargs)
 
 
-class FrameStackWrapper(dm_env.Environment):
+class FrameStackWrapper(_Wrapper):
     def __init__(self, env, num_frames):
         self._env = env
         self._num_frames = num_frames
@@ -254,7 +221,6 @@ class FrameStackWrapper(dm_env.Environment):
         obs["pixels"] = np.concatenate(list(self._frames), axis=0)
         obs["pixels_egocentric"] = np.concatenate(list(self._frames_egocentric), axis=0)
         obs["proprioceptive"] = time_step.observation["proprioceptive"]
-        obs["task_emb"] = time_step.observation["task_emb"]
         obs["goal_achieved"] = time_step.observation["goal_achieved"]
         # SAVE add some information to obs
         obs['joint_states'] = time_step.observation["joint_states"]
@@ -276,8 +242,8 @@ class FrameStackWrapper(dm_env.Environment):
             pixels_egocentric.transpose(2, 0, 1).copy(),
         )
 
-    def reset(self, init_state=None,**kwargs):
-        time_step = self._env.reset(init_state,**kwargs)
+    def reset(self, init_state=None, **kwargs):
+        time_step = self._env.reset(init_state=init_state, **kwargs)
         pixels, pixels_egocentric = self._extract_pixels(time_step)
         for _ in range(self._num_frames):
             self._frames.append(pixels)
@@ -297,11 +263,8 @@ class FrameStackWrapper(dm_env.Environment):
     def action_spec(self):
         return self._env.action_spec()
 
-    def __getattr__(self, name):
-        return getattr(self._env, name)
 
-
-class ActionDTypeWrapper(dm_env.Environment):
+class ActionDTypeWrapper(_Wrapper):
     def __init__(self, env, dtype):
         self._env = env
         self._discount = 1.0
@@ -322,10 +285,7 @@ class ActionDTypeWrapper(dm_env.Environment):
         observation, reward, done, info = self._env.step(action)
         step_type = (
             StepType.LAST
-            if (
-                self._env._step == self._env._max_episode_len
-                or observation["goal_achieved"]
-            )
+            if done or self._env.episode_steps >= self._env._max_episode_len
             else StepType.MID
         )
         return TimeStep(
@@ -341,14 +301,11 @@ class ActionDTypeWrapper(dm_env.Environment):
     def action_spec(self):
         return self._action_spec
 
-    def reset(self, init_state=None,**kwargs):
-        obs = self._env.reset(init_state,**kwargs)
+    def reset(self, init_state=None, **kwargs):
+        obs = self._env.reset(init_state=init_state, **kwargs)
         return TimeStep(
             step_type=StepType.FIRST, reward=0, discount=self._discount, observation=obs
         )
-
-    def __getattr__(self, name):
-        return getattr(self._env, name)
 
 
 class ExtendedTimeStep(NamedTuple):
@@ -371,12 +328,12 @@ class ExtendedTimeStep(NamedTuple):
         return getattr(self, attr)
 
 
-class ExtendedTimeStepWrapper(dm_env.Environment):
+class ExtendedTimeStepWrapper(_Wrapper):
     def __init__(self, env):
         self._env = env
 
-    def reset(self, init_state=None,**kwargs):
-        time_step = self._env.reset(init_state,**kwargs)
+    def reset(self, init_state=None, **kwargs):
+        time_step = self._env.reset(init_state=init_state, **kwargs)
         return self._augment_time_step(time_step)
 
     def step(self, action):
@@ -420,8 +377,21 @@ class ExtendedTimeStepWrapper(dm_env.Environment):
     def action_spec(self):
         return self._env.action_spec()
 
-    def __getattr__(self, name):
-        return getattr(self._env, name)
+
+def _benchmark_states(task_suite, task_id):
+    # LIBERO's .pruned_init files store NumPy arrays via torch.save. Newer
+    # PyTorch defaults to weights_only=True. Limit the exception to this read.
+    if not hasattr(torch.serialization, "safe_globals"):
+        return task_suite.get_task_init_states(task_id)
+    numpy_types = [
+        np.core.multiarray._reconstruct,
+        np.ndarray,
+        np.dtype,
+        type(np.dtype(np.float32)),
+        type(np.dtype(np.float64)),
+    ]
+    with torch.serialization.safe_globals(numpy_types):
+        return task_suite.get_task_init_states(task_id)
 
 
 def make(
@@ -436,110 +406,56 @@ def make(
     max_episode_len,
     max_state_dim,
     eval,
-    benchmarking=False
+    benchmarking=False,
 ):
-    # Convert task_names, which is a list, to a dictionary
-    tasks = {task_name: scene[task_name] for scene in tasks for task_name in scene}
+    from libero.libero import benchmark, get_libero_path
+    from libero.libero.envs import OffScreenRenderEnv
 
-    envs = []
-    task_descriptions = []
-    # add initial state for libero benchmark
-    initial_states = []
-    benchmark_dict = benchmark.get_benchmark_dict()
-    task_suite = benchmark_dict[suite]()
-    idx2name = {}
-    idx = 0
-    for scene in scenes:
-        for task_name in tasks[scene]:
-            if task_name in task_suite.get_task_names():
-                # get task id from list of task names
-                task_id = task_suite.get_task_names().index(task_name)
-                # create environment
-                task = task_suite.get_task(task_id)
-                task_name = task.name
-                # 改成返回name
-                task_descriptions.append(task.name)
-                initial_states.append(task_suite.get_task_init_states(task_id))
-                task_bddl_file = os.path.join(
-                    get_libero_path("bddl_files"), task.problem_folder, task.bddl_file
-                )
-                env_args = {
-                    "bddl_file_name": task_bddl_file,
-                    "camera_heights": 128,
-                    "camera_widths": 128,
-                }
-                env = OffScreenRenderEnv(**env_args)
-                env.seed(seed)
-                print(f"Initialized environment: {task_name}")
+    # The dataset indexes prompts in this same scene/task order. Never silently
+    # replace a misspelled task with an entire suite of unrelated environments.
+    by_scene = {name: group[name] for group in tasks for name in group}
+    names = [name for scene in scenes for name in by_scene[scene]]
+    task_suite = benchmark.get_benchmark_dict()[suite]()
+    task_ids = {name: i for i, name in enumerate(task_suite.get_task_names())}
+    unknown = set(names).difference(task_ids)
+    if unknown:
+        raise ValueError(f"Unknown tasks for {suite}: {sorted(unknown)}")
+    if not names or len(names) != len(set(names)):
+        raise ValueError(f"Expected a nonempty list of unique tasks for {suite}")
+    if not eval:
+        names = names[:1]
 
-                # apply wrappers
-                env = RGBArrayAsObservationWrapper(
-                    env,
-                    height=height,
-                    width=width,
-                    max_episode_len=max_episode_len,
-                    max_state_dim=max_state_dim,
-                )
-                env = ActionDTypeWrapper(env, np.float32)
-                env = ActionRepeatWrapper(env, action_repeat)
-                env = FrameStackWrapper(env, frame_stack)
-                env = ExtendedTimeStepWrapper(env)
+    envs, initial_states = [], []
+    for name in names:
+        task_id = task_ids[name]
+        task = task_suite.get_task(task_id)
+        if benchmarking:
+            initial_states.append(_benchmark_states(task_suite, task_id))
+        env = OffScreenRenderEnv(
+            bddl_file_name=os.path.join(
+                get_libero_path("bddl_files"), task.problem_folder, task.bddl_file
+            ),
+            camera_heights=height,
+            camera_widths=width,
+        )
+        env.seed(seed)
+        env = RGBArrayAsObservationWrapper(
+            env,
+            height=height,
+            width=width,
+            max_episode_len=max_episode_len,
+            max_state_dim=max_state_dim,
+        )
+        env = ActionDTypeWrapper(env, np.float32)
+        env = ActionRepeatWrapper(env, action_repeat)
+        env = FrameStackWrapper(env, frame_stack)
+        envs.append(ExtendedTimeStepWrapper(env))
+        print(f"Initialized environment: {name}")
 
-                envs.append(env)
-
-                idx2name[idx] = task_name
-                idx += 1
-            else:
-                for task_id in range(task_suite.get_num_tasks()):
-                    task = task_suite.get_task(task_id)
-                    task_name = task.name
-                    # 改成name
-                    task_descriptions.append(task.name)
-                    task_bddl_file = os.path.join(
-                        get_libero_path("bddl_files"),
-                        task.problem_folder,
-                        task.bddl_file,
-                    )
-                    env_args = {
-                        "bddl_file_name": task_bddl_file,
-                        "camera_heights": 128,
-                        "camera_widths": 128,
-                    }
-                    env = OffScreenRenderEnv(**env_args)
-                    env.seed(seed)
-
-                    # apply wrappers
-                    env = RGBArrayAsObservationWrapper(
-                        env,
-                        height=height,
-                        width=width,
-                        max_episode_len=max_episode_len,
-                        max_state_dim=max_state_dim,
-                    )
-                    env = ActionDTypeWrapper(env, np.float32)
-                    env = ActionRepeatWrapper(env, action_repeat)
-                    env = FrameStackWrapper(env, frame_stack)
-                    env = ExtendedTimeStepWrapper(env)
-
-                    envs.append(env)
-
-                    if not eval:
-                        break
-
-            if not eval:
-                break
-        if not eval:
-            break
-
-        # write task descriptions to file
-        if eval:
-            with open("task_names_env.txt", "w") as f:
-                for idx in idx2name:
-                    f.write(f"{idx}: {idx2name[idx]}\n")
+    if eval:
+        with open("task_names_env.txt", "w") as f:
+            for idx, name in enumerate(names):
+                f.write(f"{idx}: {name}\n")
     if benchmarking:
-        print("===============================================================")
-        print("============using libero benchmark initial states =============")
-        print("===============================================================")
-        return envs,task_descriptions,initial_states
-    else:
-        return envs, task_descriptions
+        return envs, names, initial_states
+    return envs, names

@@ -1,13 +1,13 @@
-from torch.nn.utils.rnn import pad_sequence
 import torch
+from torch.nn.utils.rnn import pad_sequence
+
 
 def collate_fn(batch):
-    actions,imgs, labels = zip(*batch)
-    lengths = [(seq.shape[0])+1 for seq in actions]
+    actions, images, labels = zip(*batch)
+    # The encoder adds one token only when the image branch is active.
+    lengths = [len(seq) for seq in actions]
     actions = [torch.as_tensor(a, dtype=torch.float32) for a in actions]
-    padded_seq = pad_sequence(actions, batch_first=True, padding_value=0.0) 
-    imgs = torch.stack([torch.as_tensor(i,dtype=torch.float32) for i in imgs], dim=0)
-    labels = torch.tensor(labels, dtype=torch.long)
-    
-    mask = torch.arange(padded_seq.size(1))[None, :].to(padded_seq.device) < torch.tensor(lengths)[:, None].to(padded_seq.device)
-    return padded_seq,imgs, labels,mask,lengths
+    padded = pad_sequence(actions, batch_first=True)
+    images = torch.stack(images)
+    mask = torch.arange(padded.size(1))[None, :] < torch.tensor(lengths)[:, None]
+    return padded, images, torch.tensor(labels, dtype=torch.long), mask, lengths

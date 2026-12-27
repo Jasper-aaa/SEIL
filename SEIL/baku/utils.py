@@ -263,12 +263,25 @@ def batch_norm_to_group_norm(layer):
                 layer.__setattr__(name=name, value=sub_layer)
     return layer
 
+
+def load_policy_snapshot(path, device):
+    """Load trusted SEIL snapshots, including legacy pickled EMA modules."""
+    payload = torch.load(path, map_location=device, weights_only=False)
+    # Legacy BAKU EMA files store both modules. MT-ACT expects its actor intact.
+    if not isinstance(payload.get("encoder"), nn.Module):
+        return payload
+    return {
+        key: value.state_dict() if isinstance(value, nn.Module) else value
+        for key, value in payload.items()
+    }
+
+
+@torch.no_grad()
 def ema_update(target_model, source_model, decay=0.999):
-    with torch.no_grad():
-        msd = source_model.state_dict()
-        emsd = target_model.state_dict()
-        for key in msd.keys():
-            emsd[key].data.copy_(
-                decay * emsd[key].data + (1. - decay) * msd[key].data
-            )
-        target_model.load_state_dict(emsd)
+    source = source_model.state_dict()
+    for key, target in target_model.state_dict().items():
+        if target.is_floating_point():
+            target.lerp_(source[key], 1.0 - decay)
+        else:
+            # Integer counters and boolean attention masks are not averages.
+            target.copy_(source[key])

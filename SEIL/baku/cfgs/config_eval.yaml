@@ -6,7 +6,7 @@ defaults:
   - override hydra/launcher: submitit_local
 
 # Root Dir
-root_dir: 
+root_dir: ???  # Directory containing <suite>/<task>.pkl
 
 # misc
 seed: 10000
@@ -16,11 +16,11 @@ save_train_video: false
 use_tb: true
 batch_size: 64
 use_save_demo: false
-save_demo_path: none
-num_demo_per_round: none
+save_demo_path: []
+num_demo_per_round: []
 # experiment
 obs_type: "pixels" # pixels, features
-num_demos_per_task: none
+num_demos_per_task: 50
 encoder_type: 'resnet' # base, resnet
 policy_type: 'gpt' # mlp, gpt
 policy_head: deterministic # deterministic, gmm, bet, diffusion, vqbet
@@ -39,15 +39,11 @@ record: false
 expert_dataset: ${dataloader.bc_dataset}
 
 # Load weights
-bc_weight: 
+bc_weight: ???
 
 hydra:
   run:
-    dir: 
+    dir: outputs/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
   sweep:
-    dir: /
+    dir: multirun/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
     subdir: ${hydra.job.num}
-  launcher:
-    tasks_per_node: 1
-    nodes: 1
-    submitit_folder: 

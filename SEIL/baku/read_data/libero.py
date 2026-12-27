@@ -1,11 +1,34 @@
+import json
 import random
-import numpy as np
 import pickle as pkl
 from pathlib import Path
 
+import numpy as np
 import torch
+from hydra.utils import to_absolute_path
 import torchvision.transforms as transforms
 from torch.utils.data import IterableDataset
+
+
+def _demo_rounds(paths, limits):
+    """Accept one directory, a list of directories or a JSON file listing them."""
+    if isinstance(paths, (str, Path)):
+        path = Path(to_absolute_path(paths))
+        if path.is_file():
+            with path.open() as f:
+                paths = json.load(f)
+        else:
+            paths = [path]
+    if not paths or isinstance(paths, str):
+        raise ValueError("use_save_demo requires at least one selected demo directory")
+    if not limits:
+        limits = [None] * len(paths)
+    if len(limits) != len(paths) or any(
+        limit is not None and (not isinstance(limit, int) or limit < 0)
+        for limit in limits
+    ):
+        raise ValueError("num_demo_per_round must give one non-negative count per directory")
+    return [(Path(to_absolute_path(directory)), limit) for directory, limit in zip(paths, limits)]
 
 
 class BCDataset(IterableDataset):
@@ -26,8 +49,8 @@ class BCDataset(IterableDataset):
         intermediate_goal_step=50,
         store_actions=False,
         use_save_demo=False,
-        save_demo_path = None,
-        num_demo_per_round= None
+        save_demo_path=None,
+        num_demo_per_round=None,
     ):
         self._obs_type = obs_type
         self._prompt = prompt
@@ -40,133 +63,55 @@ class BCDataset(IterableDataset):
         self._temporal_agg = temporal_agg
         self._num_queries = num_queries
 
-        # Convert task_names, which is a list, to a dictionary
-        tasks = {task_name: scene[task_name] for scene in tasks for task_name in scene}
+        # Prompt indices must follow the same task order as suite.libero.make.
+        tasks = {name: group[name] for group in tasks for name in group}
+        task_names = [name for scene in scenes for name in tasks[scene]]
+        expert_dir = Path(to_absolute_path(path)) / suite
+        self._paths = [expert_dir / f"{name}.pkl" for name in task_names]
+        rounds = _demo_rounds(save_demo_path, num_demo_per_round) if use_save_demo else []
 
-        # Get relevant task names
-        task_name = []
-        for scene in scenes:
-            task_name.extend([task_name for task_name in tasks[scene]])
-
-        # get data paths
-        self._paths = []
-        # for suite in suites:
-        self._paths.extend(list((Path(path) / suite).glob("*")))
-
-        if task_name is not None:
-            paths = {}
-            idx2name = {}
-            for path in self._paths:
-                task = str(path).split(".")[0].split("/")[-1]
-                if task in task_name:
-                    # get idx of task in task_name
-                    idx = task_name.index(task)
-                    paths[idx] = path
-                    idx2name[idx] = task
-            del self._paths
-            self._paths = paths
-
-        # store actions
+        if num_demos_per_task is not None and num_demos_per_task < 0:
+            raise ValueError("num_demos_per_task must be non-negative")
         if store_actions:
             self.actions = []
-
-        # read data
         self._episodes = {}
         self._max_episode_len = 0
         self._max_state_dim = 0
         self._num_samples = 0
-
-        # add save data to train
-        if use_save_demo:
-            import os
-            # self._demo_path = os.path.join(save_demo_path,suite)
-            if os.path.isfile(save_demo_path):
-                import json
-                with open(save_demo_path, "r") as f:
-                    temp_data = json.load(f)
-                save_demo_path = temp_data
-            self._demo_path = save_demo_path
-            self.num_train_demo_per_round = [i+999 for i in range(len(save_demo_path))]
-            if len(self._demo_path) > 1:
-                self.num_train_demo_per_round=num_demo_per_round
-        self.empty_task_index = []
-        # check demo
-        # print("===========================================")
-        # print(f"training with {num_demos_per_task} demoes")
-        # print("===========================================")
-        for _path_idx in self._paths:
-            print(f"Loading {str(self._paths[_path_idx])}")
-            # read
-            data = pkl.load(open(str(self._paths[_path_idx]), "rb"))
-            observations = (
-                # data["observations"] if self._obs_type == "pixels" else data["states"]
-                data["observations"]
-            )
-            actions = data["actions"]
-            task_emb = data["task_emb"]
-            if num_demos_per_task > 0 :
-                # make sure using same demonstrations
-                index = [i for i in range(min(num_demos_per_task, len(observations)))]
-            else:
-                index = []
-            if use_save_demo:
-                print("adding saved demo to trainset")
-                for num_demo,save_demo in zip(self.num_train_demo_per_round,self._demo_path):
-                    ori_data_len = len(observations)
-                    save_data = pkl.load(open(os.path.join(save_demo,str(self._paths[_path_idx]).split("/")[-1]),"rb"))
-                    if len(save_data['observations']) == 0:
-                        continue
-                    combined = list(zip(save_data['observations'], save_data['actions'],save_data["states"]))
-                    random.shuffle(combined)
-                    adding = min(len(save_data['observations']),num_demo)
-                    shu_observations,shu_actions,shu_states =  zip(*combined)
-                    save_data['observations'] = list(shu_observations)
-                    save_data['actions'] = list(shu_actions)
-                    save_data["states"] = list(shu_states)
-                    observations.extend(save_data['observations'][:adding+1])
-                    actions.extend(save_data['actions'][:adding+1])
-                    data["states"].extend(save_data["states"][:adding+1])
-                    extend_index = [i for i in range(ori_data_len+1,len(observations))]
-                    index.extend(extend_index)
-                # avoid finetune 0 save demo
-                if num_demos_per_task==0 and len(observations)==ori_data_len:
-                    self.empty_task_index.append(_path_idx)
-                    continue
-                # check index 
-                print(f"train with {len(index)} episodes")
-            # store
-            self._episodes[_path_idx] = []
-            
-            # reset index avoid using expert demo when fewshot training
-            for i in index:
-                episode = dict(
-                    observation=observations[i],
-                    action=actions[i],
-                    task_emb=task_emb,
-                )
-                self._episodes[_path_idx].append(episode)
-                self._max_episode_len = max(
-                    self._max_episode_len,
-                    (
-                        len(observations[i])
-                        if not isinstance(observations[i], dict)
-                        else len(observations[i]["pixels"])
-                    ),
-                )
-
-                # if obs_type == 'features':
-                self._max_state_dim = max(
-                        self._max_state_dim, data["states"][i].shape[-1]
-                    )
-                self._num_samples += (
-                    len(observations[i])
-                    if self._obs_type == "features"
-                    else len(observations[i]["pixels"])
-                )
-
-                # store actions
-                if store_actions:
-                    self.actions.append(actions[i])
+        for task_idx, expert_path in enumerate(self._paths):
+            episodes = []
+            # Keep expert and selected trajectories separate to avoid leaking
+            # held-out expert data when indexing into the augmented pool.
+            sources = [(expert_path, num_demos_per_task)]
+            sources.extend((directory / expert_path.name, limit) for directory, limit in rounds)
+            for source_idx, (source, limit) in enumerate(sources):
+                with source.open("rb") as f:
+                    data = pkl.load(f)
+                if source_idx == 0:
+                    task_emb = data["task_emb"]
+                count = len(data["actions"])
+                if len(data["observations"]) != count or len(data["states"]) != count:
+                    raise ValueError(f"Unpaired observations, actions or states in {source}")
+                indices = range(count)
+                if limit is not None and limit < count:
+                    indices = indices[:limit] if source_idx == 0 else random.sample(indices, limit)
+                for i in indices:
+                    obs = data["observations"][i] if obs_type == "pixels" else data["states"][i]
+                    action = data["actions"][i]
+                    episodes.append(dict(observation=obs, action=action, task_emb=task_emb))
+                    length = len(obs["pixels"]) if obs_type == "pixels" else len(obs)
+                    self._max_episode_len = max(self._max_episode_len, length)
+                    self._max_state_dim = max(self._max_state_dim, data["states"][i].shape[-1])
+                    self._num_samples += length
+                    if store_actions:
+                        self.actions.append(action)
+                del data
+            if episodes:
+                self._episodes[task_idx] = episodes
+            print(f"Loaded {len(episodes)} episodes for {expert_path.stem}")
+        if not self._episodes:
+            raise ValueError("No demonstrations available for the configured tasks")
+        self.valid_index = list(self._episodes)
 
         self.stats = {
             "actions": {
@@ -200,16 +145,8 @@ class BCDataset(IterableDataset):
         # Samples from envs
         self.envs_till_idx = len(self._episodes)
 
-        # for samping
-        if len(self.empty_task_index) > 0:
-            self.valid_index = list(self._episodes.keys())
-            print("sample from environment",self.valid_index)
-
-    
     def _sample_episode(self, env_idx=None):
-        idx = random.randint(0, self.envs_till_idx - 1) if env_idx is None else env_idx
-        if len(self.empty_task_index) > 0 and (idx in self.empty_task_index) and (env_idx is None):
-            idx = random.choice(self.valid_index)
+        idx = random.choice(self.valid_index) if env_idx is None else env_idx
         episode = random.choice(self._episodes[idx])
         return (episode, idx) if env_idx is None else episode
 
@@ -222,7 +159,7 @@ class BCDataset(IterableDataset):
         if self._obs_type == "pixels":
             # Sample obs, action
             sample_idx = np.random.randint(
-                0, len(observations["pixels"]) - self._history_len
+                0, len(observations["pixels"]) - self._history_len + 1
             )
             sampled_pixel = observations["pixels"][
                 sample_idx : sample_idx + self._history_len
@@ -352,7 +289,7 @@ class BCDataset(IterableDataset):
 
         elif self._obs_type == "features":
             # Sample obs, action
-            sample_idx = np.random.randint(0, len(observations) - self._history_len)
+            sample_idx = np.random.randint(0, len(observations) - self._history_len + 1)
             sampled_obs = np.array(
                 observations[sample_idx : sample_idx + self._history_len]
             )

@@ -1,33 +1,29 @@
 defaults:
-  - override hydra/job_logging: disabled   # 不要每次建立新目录
+  - _self_
+  - override hydra/job_logging: disabled
 
-task:
 batch_size: 8
 num_workers: 4
 epochs: 80
-lr: 0.01
+lr: 0.001
 seed: 0
 min_lr: 0.0001
 eval_epoch: 1
+use_wandb: false
 data:
-  val_ratio: 0.1
-  test_ratio: 0
-  suite: "libero_10"
+  suite: libero_10
   expert_shots: 2
-  data_path: 
-  save_path: [
-    ]
+  data_path: ???
+  save_path: []
 
 model:
-  h_dim: 256         
+  h_dim: 256
   action_dim: 7
   n_blocks: 2
-  n_heads: 1
   drop_p: 0.6
   num_cls: 10
   freeze_img_encoder: false
   pretrain_img_encoder: true
   use_img: true
 
-experiment_label: ${now:%Y.%m.%d}
-output_dir: 
+output_dir: selector_weights

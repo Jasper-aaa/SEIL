@@ -2,7 +2,6 @@
 
 import warnings
 import os
-from termcolor import colored
 
 import pickle
 os.environ["MKL_SERVICE_FORCE_INTEL"] = "1"
@@ -15,9 +14,6 @@ import torch
 import numpy as np
 
 import utils
-from logger import Logger
-from replay_buffer import make_expert_replay_loader
-from video import VideoRecorder
 
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -45,25 +41,17 @@ class WorkspaceIL:
         utils.set_seed_everywhere(cfg.seed)
         self.device = torch.device(cfg.device)
     
-        # load data
-        dataset_iterable = hydra.utils.call(self.cfg.expert_dataset)
-        self.expert_replay_loader = make_expert_replay_loader(
-            dataset_iterable, self.cfg.batch_size
-        )
-        self.expert_replay_iter = iter(self.expert_replay_loader)
-
-        # create logger
-        self.logger = Logger(self.work_dir, use_tb=self.cfg.use_tb)
+        self.dataset = hydra.utils.call(self.cfg.expert_dataset)
         # create envs
         self.cfg.suite.task_make_fn.max_episode_len = (
-            self.expert_replay_loader.dataset._max_episode_len
+            self.dataset._max_episode_len
         )
         self.cfg.suite.task_make_fn.max_state_dim = (
-            self.expert_replay_loader.dataset._max_state_dim
+            self.dataset._max_state_dim
         )
         if self.cfg.suite.name == "dmc":
             self.cfg.suite.task_make_fn.max_action_dim = (
-                self.expert_replay_loader.dataset._max_action_dim
+                self.dataset._max_action_dim
             )
         if self.cfg.suite.task_make_fn.benchmarking:
             self.env, self.task_descriptions,self.init_states = hydra.utils.call(self.cfg.suite.task_make_fn) 
@@ -76,31 +64,18 @@ class WorkspaceIL:
         )
 
         self.envs_till_idx = len(self.env)
-        self.expert_replay_loader.dataset.envs_till_idx = self.envs_till_idx
-        self.expert_replay_iter = iter(self.expert_replay_loader)
-
-        self.timer = utils.Timer()
         self._global_step = 0
         self._global_episode = 0
 
-        self.video_recorder = VideoRecorder(
-            self.work_dir if self.cfg.save_video else None
-        )
+        count = self.cfg.suite.num_eval_episodes
+        if cfg.env_aug:
+            rng = np.random.default_rng(int(cfg.record_seed))
+            self.play_seed = rng.integers(0, 2**32, size=count).tolist()
+        else:
+            self.play_seed = list(range(100, 100 + count))
+        self.success_num_save_dict = {}
+        Path(cfg.record_path).mkdir(parents=True, exist_ok=True)
 
-        # SAVE:add record flag
-        self.record =  cfg.record
-        
-        if self.record:
-            if not cfg.env_aug:
-                self.play_seed = np.arange(100,101+self.cfg.suite.num_eval_episodes).tolist()
-            else:
-                print("using seed",cfg.record_seed)
-                self.play_seed = np.random.randint(0,cfg.record_seed,size=(self.cfg.suite.num_eval_episodes)).tolist()
-            self.success_num_save_dict = {i:0 for i in self.task_descriptions}
-            self.success_num_save_dict['total_success'] = 0 
-            if not os.path.exists(self.cfg.record_path):
-                os.makedirs(self.cfg.record_path)
-            
     @property
     def global_step(self):
         return self._global_step
@@ -115,9 +90,6 @@ class WorkspaceIL:
 
     def record_action(self):
         self.agent.train(False)
-        episode_rewards = []
-        successes = []
-        # recording 
         total_success = 0
         for env_idx in range(self.envs_till_idx):
             # save per environment 
@@ -127,14 +99,18 @@ class WorkspaceIL:
             data['actions'] = []
             data['states'] = []
             print(f"recording env {env_idx}")
-            episode, total_reward = 0, 0
+            episode = 0
             eval_until_episode = utils.Until(self.cfg.suite.num_eval_episodes)
 
             success_save = 0
             while eval_until_episode(episode):
-                # randomly initialized the environment
-                self.env[env_idx].seed(self.play_seed[episode])
-                time_step = self.env[env_idx].reset() 
+                seed = self.play_seed[episode]
+                utils.set_seed_everywhere(seed)
+                self.env[env_idx].seed(seed)
+                if self.init_states is None:
+                    time_step = self.env[env_idx].reset()
+                else:
+                    time_step = self.env[env_idx].reset(init_state=self.init_states[env_idx][episode])
 
                 if "libero" in self.cfg.suite.name:
                     state = self.env[env_idx].get_sim_state()
@@ -156,23 +132,23 @@ class WorkspaceIL:
                 
                 # prompt
                 if self.cfg.prompt != None and self.cfg.prompt != "intermediate_goal":
-                    prompt = self.expert_replay_loader.dataset.sample_test(env_idx) 
+                    prompt = self.dataset.sample_test(env_idx)
                 else:
                     prompt = None
 
-                if episode == 0: 
+                if episode == 0 and prompt is not None:
                     data['task_emb'] = prompt['task_emb']
                 # plot obs with cv2
                 while not time_step.last():
                     if self.cfg.prompt == "intermediate_goal":
-                        prompt = self.expert_replay_loader.dataset.sample_test(
+                        prompt = self.dataset.sample_test(
                             env_idx, step
                         )
                     with torch.no_grad(), utils.eval_mode(self.agent):
                         action = self.agent.act(
                             time_step.observation,
                             prompt,
-                            self.expert_replay_loader.dataset.stats,
+                            self.dataset.stats,
                             step,
                             self.global_step,
                             eval_mode=True,
@@ -190,8 +166,6 @@ class WorkspaceIL:
                         state.append(time_step.observation['features'].copy())
                     actions.append(action)
                     time_step = self.env[env_idx].step(action)
-                    # self.video_recorder.record(self.env[env_idx])
-                    total_reward += time_step.reward
                     step += 1
 
                     if self.cfg.suite.name == "calvin" and time_step.reward == 1:
@@ -220,58 +194,33 @@ class WorkspaceIL:
             with open(save_data_path,"wb") as f:
                 pickle.dump(data,f)
             print("saving to",save_data_path)
-        for _ in range(len(self.env) - self.envs_till_idx):
-            episode_rewards.append(0)
-            successes.append(0)
         self.success_num_save_dict['total_success'] = total_success
         self.success_num_save_dict['play_list'] = self.play_seed
         with open(f"{self.work_dir}/save_result.txt", "w") as file:
             for key, value in self.success_num_save_dict.items():
                 file.write(f"{key}: {value}\n")
 
-    def save_snapshot(self):
-        snapshot = self.work_dir / "snapshot.pt"
-        self.agent.clear_buffers()
-        keys_to_save = ["timer", "_global_step", "_global_episode"]
-        payload = {k: self.__dict__[k] for k in keys_to_save}
-        payload.update(self.agent.save_snapshot())
-        with snapshot.open("wb") as f:
-            torch.save(payload, f)
-
-        self.agent.buffer_reset()
-
     def load_snapshot(self, snapshots):
-        # bc
-        with snapshots["bc"].open("rb") as f:
-            payload = torch.load(f)
-        agent_payload = {}
-        for k, v in payload.items():
-            if k not in self.__dict__:
-                agent_payload[k] = v
+        payload = utils.load_policy_snapshot(snapshots["bc"], self.device)
         if "vqvae" in snapshots:
-            with snapshots["vqvae"].open("rb") as f:
-                payload = torch.load(f)
-            agent_payload["vqvae"] = payload
-        if "ema" in "ema" in str(snapshots['bc']).split("/")[-2]:
-            agent_payload = {key:value.state_dict() for key,value in agent_payload.items()}
-        self.agent.load_snapshot(agent_payload, eval=True)
+            payload["vqvae"] = utils.load_policy_snapshot(snapshots["vqvae"], self.device)
+        self.agent.load_snapshot(payload, eval=True)
 
 
 @hydra.main(config_path="cfgs", config_name="config_record")
 def main(cfg):
-    from record import WorkspaceIL as W
-    root_dir = Path.cwd()
-    workspace = W(cfg)
-    # Load weights
-    snapshots = {}
-    # bc
-    bc_snapshot = Path(cfg.bc_weight)
-    if not bc_snapshot.exists():
+    bc_snapshot = Path(hydra.utils.to_absolute_path(cfg.bc_weight))
+    if not bc_snapshot.is_file():
         raise FileNotFoundError(f"bc weight not found: {bc_snapshot}")
     print(f"loading bc weight: {bc_snapshot}")
-    snapshots["bc"] = bc_snapshot
-    workspace.load_snapshot(snapshots)
-    workspace.record_action()
+    cfg.record_path = hydra.utils.to_absolute_path(cfg.record_path)
+    workspace = WorkspaceIL(cfg)
+    try:
+        workspace.load_snapshot({"bc": bc_snapshot})
+        workspace.record_action()
+    finally:
+        for env in workspace.env:
+            env.close()
 
 
 if __name__ == "__main__":

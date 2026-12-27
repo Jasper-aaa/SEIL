@@ -72,11 +72,13 @@ class MetersGroup(object):
         return data
 
     def _remove_old_entries(self, data):
+        # Offline training logs frames but has no episode counter.
+        counter = "episode" if "episode" in data else "frame"
         rows = []
         with self._csv_file_name.open("r") as f:
             reader = csv.DictReader(f)
             for row in reader:
-                if float(row["episode"]) >= data["episode"]:
+                if float(row[counter]) >= data[counter]:
                     break
                 rows.append(row)
         with self._csv_file_name.open("w") as f:

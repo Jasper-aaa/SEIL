@@ -1,12 +1,12 @@
 defaults:
-  - _self_
   - agent: baku
   - suite: libero
   - dataloader: libero
+  - _self_
   - override hydra/launcher: submitit_local
 
 # Root Dir
-root_dir: 
+root_dir: ???  # Directory containing <suite>/<task>.pkl
 
 # misc
 seed: 10000
@@ -35,27 +35,26 @@ temporal_agg: true # aggregate actions over time
 num_queries: 10
 
 use_save_demo: false
-save_demo_path: none
-num_demo_per_round: none
+save_demo_path: []
+num_demo_per_round: []
+
+suite:
+  num_eval_episodes: 25  # per policy and task
 
 # SAVE record
 record: true
-record_path: 
-record_seed: ${now:%m%d%H%M%S} # Make sure random init state
+record_path: ???
+record_seed: ${now:%m%d%H%M%S}
 env_aug: true
 # expert dataset
 expert_dataset: ${dataloader.bc_dataset}
 
 # Load weights
-bc_weight: 
+bc_weight: ???
 
 hydra:
   run:
-    dir: 
+    dir: outputs/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
   sweep:
-    dir: 
+    dir: multirun/${experiment}/${now:%Y-%m-%d}/${now:%H-%M-%S-%f}
     subdir: ${hydra.job.num}
-  launcher:
-    tasks_per_node: 1
-    nodes: 1
-    submitit_folder: 
